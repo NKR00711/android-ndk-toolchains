@@ -29,9 +29,9 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"
           df -h .
 
-      - name: Fetch LLVM 14.0.5 and verify the sr-tream patch
+      - name: Fetch LLVM 14.0.5 and verify the NKR00711 fork patch
         run: |
-          curl -fsSL --retry 4 "https://raw.githubusercontent.com/sr-tream/obfuscator/$OLLVM_REVISION/obfuscator.patch" -o obfuscator.patch
+          curl -fsSL --retry 4 "https://raw.githubusercontent.com/NKR00711/obfuscator_llvm/$OLLVM_REVISION/obfuscator.patch" -o obfuscator.patch
           echo "$PATCH_SHA256  obfuscator.patch" | sha256sum -c -
           git clone --depth 1 --branch llvmorg-14.0.5 --single-branch \
             --filter=blob:none --sparse https://github.com/llvm/llvm-project.git source
@@ -52,7 +52,7 @@ jobs:
             -DCMAKE_C_COMPILER=clang-14 -DCMAKE_CXX_COMPILER=clang++-14 \
             -DLLVM_ENABLE_PROJECTS=clang \
             -DLLVM_TARGETS_TO_BUILD='AArch64;ARM;X86' \
-            -DLLVM_USE_LINKER=lld -DLLVM_PARALLEL_LINK_JOBS=1 \
+            -DLLVM_ENABLE_LLD=ON -DLLVM_PARALLEL_LINK_JOBS=1 \
             -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF \
             -DLLVM_ENABLE_TERMINFO=OFF -DLLVM_ENABLE_ZLIB=OFF \
             -DCLANG_DEFAULT_LINKER=lld -DCLANG_DEFAULT_CXX_STDLIB=libc++ \
@@ -152,10 +152,23 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ! gh release view "$TAG" --json isDraft >/dev/null; then
-            gh release create "$TAG" --draft --target "$GITHUB_SHA" \
+          # Only publish a build whose recipe still matches the default branch.
+          recipe="repos/$GH_REPO/contents/.github/workflows/build-ndk-r25b-linux.yml"
+          built=$(gh api "$recipe?ref=$GITHUB_SHA" --jq .sha)
+          current=$(gh api "$recipe?ref=main" --jq .sha)
+          if [[ "$built" != "$current" ]]; then
+            echo "::error::The build workflow changed on main. Start a new run on main. The tested files are available in this run's artifacts."
+            exit 1
+          fi
+
+          if ! gh release view "$TAG" --json isDraft >/dev/null 2>lookup.log; then
+            if ! grep -qi 'release not found' lookup.log; then
+              cat lookup.log >&2
+              exit 1
+            fi
+            gh release create "$TAG" --draft --target main \
               --title "Android NDK r25b with OLLVM · Linux x86-64" \
-              --notes "Android NDK 25.1.8937393 for Linux x86-64 with Clang 14.0.5 and the [sr-tream LLVM 14 patch](https://github.com/sr-tream/obfuscator/tree/$OLLVM_REVISION). The build compiled and linked an Android arm64-v8a shared library. Download both files and run sha256sum -c $ARCHIVE.sha256 to verify the archive."
+              --notes "Android NDK 25.1.8937393 for Linux x86-64 with Clang 14.0.5 and the [NKR00711 LLVM 14 patch](https://github.com/NKR00711/obfuscator_llvm/tree/$OLLVM_REVISION). The build compiled and linked an Android arm64-v8a shared library. Download both files and run sha256sum -c $ARCHIVE.sha256 to verify the archive."
           fi
 
           draft=$(gh release view "$TAG" --json isDraft --jq .isDraft)
@@ -164,7 +177,8 @@ jobs:
           fi
 
           # Resume incomplete drafts while protecting published assets on reruns.
-          assets=$(gh release view "$TAG" --json assets)
+          release_id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
+          assets=$(gh api "repos/$GH_REPO/releases/$release_id")
           for file in "$ARCHIVE" "$ARCHIVE.sha256"; do
             digest=$(sha256sum "$file" | cut -d ' ' -f1)
             if ! jq -e --arg name "$file" --arg hash "sha256:$digest" \
