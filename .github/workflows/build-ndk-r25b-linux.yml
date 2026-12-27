@@ -6,6 +6,9 @@ on:
 permissions:
   contents: read
 
+env:
+  OLLVM_REVISION: 6ec2baf92909d1dd0db1aa71553380b25d4fe9a7
+
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -16,7 +19,7 @@ jobs:
     env:
       NDK_VERSION: 25.1.8937393
       PACKAGE: ndk-r25b-ollvm-linux-x86_64
-      PATCH_SHA256: a9257761188a8250ae3aee126521149c8bae33eef0bbb93adffdc838dc9e4613
+      PATCH_SHA256: 9ca5d0cf1222638b7d75dd532c74347cc2bb175258a0503a0865e9764c36f321
 
     steps:
       - name: Install Linux build tools and Android NDK r25b
@@ -26,15 +29,16 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"
           df -h .
 
-      - name: Fetch LLVM 14.0.5 and verify the heroims legacy patch
+      - name: Fetch LLVM 14.0.5 and verify the sr-tream patch
         run: |
-          curl -fsSL --retry 4 https://heroims.github.io/obfuscator/LegacyPass/ollvm14.patch -o ollvm14.patch
-          echo "$PATCH_SHA256  ollvm14.patch" | sha256sum -c -
+          curl -fsSL --retry 4 "https://raw.githubusercontent.com/sr-tream/obfuscator/$OLLVM_REVISION/obfuscator.patch" -o obfuscator.patch
+          echo "$PATCH_SHA256  obfuscator.patch" | sha256sum -c -
           git clone --depth 1 --branch llvmorg-14.0.5 --single-branch \
             --filter=blob:none --sparse https://github.com/llvm/llvm-project.git source
           git -C source sparse-checkout set llvm clang cmake third-party
-          git -C source apply --check ../ollvm14.patch
-          git -C source apply ../ollvm14.patch
+          test "$(git -C source rev-parse HEAD)" = 2f0a69c32a4c48473c187179a594ac035b244e74
+          git -C source apply --check ../obfuscator.patch
+          git -C source apply ../obfuscator.patch
 
       - name: Build the patched Clang compiler
         run: |
@@ -71,7 +75,8 @@ jobs:
           cp source/llvm/LICENSE.TXT "$PACKAGE/LICENSE-LLVM.TXT"
           cp source/clang/LICENSE.TXT "$PACKAGE/LICENSE-CLANG.TXT"
           git -C source rev-parse HEAD > "$PACKAGE/LLVM-REVISION"
-          cp ollvm14.patch "$PACKAGE/"
+          echo "$OLLVM_REVISION" > "$PACKAGE/OLLVM-REVISION"
+          cp obfuscator.patch "$PACKAGE/"
 
       - name: Verify Linux host and Android ARM64 output
         run: |
@@ -86,7 +91,7 @@ jobs:
           }
           CPP
           "$bin/aarch64-linux-android21-clang++" -O2 -shared -fPIC -Wl,--no-undefined \
-            -flegacy-pass-manager -mllvm -fla -mllvm -bcf -mllvm -sub \
+            -mllvm -fla -mllvm -bcf -mllvm -sub \
             -mllvm -split -mllvm -sobf smoke.cpp -o libsmoke.so
           readelf -h libsmoke.so | grep 'Machine:.*AArch64'
           readelf -h libsmoke.so | grep 'Type:.*DYN'
@@ -145,7 +150,7 @@ jobs:
           if ! gh release view "$TAG" --json isDraft >/dev/null; then
             gh release create "$TAG" --draft --target "$GITHUB_SHA" \
               --title "Android NDK r25b with OLLVM · Linux x86-64" \
-              --notes "Android NDK 25.1.8937393 for Linux x86-64 with Clang 14.0.5 and the [heroims LLVM 14 legacy patch](https://github.com/heroims/obfuscator). The build compiled and linked an Android arm64-v8a shared library. Download both files and run sha256sum -c $ARCHIVE.sha256 to verify the archive."
+              --notes "Android NDK 25.1.8937393 for Linux x86-64 with Clang 14.0.5 and the [sr-tream LLVM 14 patch](https://github.com/sr-tream/obfuscator/tree/$OLLVM_REVISION). The build compiled and linked an Android arm64-v8a shared library. Download both files and run sha256sum -c $ARCHIVE.sha256 to verify the archive."
           fi
 
           draft=$(gh release view "$TAG" --json isDraft --jq .isDraft)
