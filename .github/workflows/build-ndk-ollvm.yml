@@ -146,7 +146,7 @@ jobs:
           OLLVM_REVISION: ${{ needs.build.outputs.commit }}
           LLVM: ${{ needs.build.outputs.major }}
         run: |
-          for path in .github/workflows/build-ndk-r25b-linux.yml .github/scripts/build_ndk.py; do
+          for path in .github/workflows/build-ndk-ollvm.yml .github/scripts/build_ndk.py; do
             recipe="repos/$GH_REPO/contents/$path"
             built=$(gh api "$recipe?ref=$GITHUB_SHA" --jq .sha)
             current=$(gh api "$recipe?ref=main" --jq .sha)
