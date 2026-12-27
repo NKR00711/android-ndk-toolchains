@@ -52,9 +52,11 @@ def install_ndk(version, host):
         return next(Path.cwd().glob("android-ndk-*/source.properties")).parent
 
     sdk = Path(os.environ["ANDROID_HOME"])
-    manager = sdk / "cmdline-tools/latest/bin" / ("sdkmanager.bat" if WINDOWS else "sdkmanager")
     ndk = sdk / "ndk" / version
     if not (ndk / "source.properties").is_file():
+        manager = shutil.which("sdkmanager.bat" if WINDOWS else "sdkmanager")
+        if not manager:
+            raise SystemExit("::error::Android SDK Manager is missing from PATH")
         run(manager, "--channel=3", f"ndk;{version}")
     if not (ndk / "source.properties").is_file():
         raise SystemExit(f"::error::SDK Manager did not install ndk;{version} on {host}")
