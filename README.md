@@ -46,4 +46,4 @@ The compiler also lists `-bcf_loop=<count>`, `-bcf_prob=<percent>`, `-sub_loop=<
 
 ## Licensing
 
-Each archive includes its own `NOTICE` and `NOTICE.toolchain`. The repository contains the [r25b NDK notices](NOTICE), [r25b toolchain notices](NOTICE.toolchain), [r30 Beta 2 NDK notices](notices/r30-beta2/NOTICE), and [r30 Beta 2 toolchain notices](notices/r30-beta2/NOTICE.toolchain).
+Each archive includes its own `NOTICE` and `NOTICE.toolchain`. The repository contains the [r25b NDK notices](notices/r25b/NOTICE), [r25b toolchain notices](notices/r25b/NOTICE.toolchain), [r30 Beta 2 NDK notices](notices/r30-beta2/NOTICE), and [r30 Beta 2 toolchain notices](notices/r30-beta2/NOTICE.toolchain).
