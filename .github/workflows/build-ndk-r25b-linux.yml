@@ -1,0 +1,169 @@
+name: Build Linux x86-64 NDK r25b with OLLVM
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: bash
+    env:
+      NDK_VERSION: 25.1.8937393
+      PACKAGE: ndk-r25b-ollvm-linux-x86_64
+      PATCH_SHA256: a9257761188a8250ae3aee126521149c8bae33eef0bbb93adffdc838dc9e4613
+
+    steps:
+      - name: Install Linux build tools and Android NDK r25b
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build clang-14 lld-14
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"
+          df -h .
+
+      - name: Fetch LLVM 14.0.5 and verify the heroims legacy patch
+        run: |
+          curl -fsSL --retry 4 https://heroims.github.io/obfuscator/LegacyPass/ollvm14.patch -o ollvm14.patch
+          echo "$PATCH_SHA256  ollvm14.patch" | sha256sum -c -
+          git clone --depth 1 --branch llvmorg-14.0.5 --single-branch \
+            --filter=blob:none --sparse https://github.com/llvm/llvm-project.git source
+          git -C source sparse-checkout set llvm clang cmake third-party
+          git -C source apply --check ../ollvm14.patch
+          git -C source apply ../ollvm14.patch
+
+      - name: Build the patched Clang compiler
+        run: |
+          cmake -S source/llvm -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang-14 -DCMAKE_CXX_COMPILER=clang++-14 \
+            -DLLVM_ENABLE_PROJECTS=clang \
+            -DLLVM_TARGETS_TO_BUILD='AArch64;ARM;X86' \
+            -DLLVM_USE_LINKER=lld -DLLVM_PARALLEL_LINK_JOBS=1 \
+            -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF \
+            -DLLVM_ENABLE_TERMINFO=OFF -DLLVM_ENABLE_ZLIB=OFF \
+            -DCLANG_DEFAULT_LINKER=lld -DCLANG_DEFAULT_CXX_STDLIB=libc++ \
+            -DCLANG_DEFAULT_RTLIB=compiler-rt
+          cmake --build build --target clang --parallel "$(nproc)"
+          strip build/bin/clang
+
+      - name: Assemble Linux NDK and preserve runtime resources
+        run: |
+          cp -a "$ANDROID_HOME/ndk/$NDK_VERSION" "$PACKAGE"
+          bin="$PWD/$PACKAGE/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          resources=$("$bin/clang" -print-resource-dir)
+          test -d "$resources/include"
+          compiler=$(realpath "$bin/clang")
+          [[ "$compiler" == "$bin/"* ]]
+          install -m 755 build/bin/clang "$compiler"
+          ln -sfn clang "$bin/clang++"
+          expected=$("$bin/clang" -print-resource-dir)
+          if [[ ! -d "$expected" ]]; then
+            mkdir -p "$(dirname "$expected")"
+            ln -sr "$resources" "$expected"
+          fi
+          test -d "$expected/include"
+          cp source/llvm/lib/Transforms/Obfuscation/LICENSE-OBFUSCATOR.TXT "$PACKAGE/"
+          cp source/llvm/LICENSE.TXT "$PACKAGE/LICENSE-LLVM.TXT"
+          cp source/clang/LICENSE.TXT "$PACKAGE/LICENSE-CLANG.TXT"
+          git -C source rev-parse HEAD > "$PACKAGE/LLVM-REVISION"
+          cp ollvm14.patch "$PACKAGE/"
+
+      - name: Verify Linux host and Android ARM64 output
+        run: |
+          bin="$PWD/$PACKAGE/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$bin/clang" --version
+          file -L "$bin/clang" | grep 'ELF 64-bit.*x86-64'
+          cat > smoke.cpp <<'CPP'
+          #include <string>
+          extern "C" int smoke(int value) {
+              std::string text = std::to_string(value);
+              return static_cast<int>(text.size());
+          }
+          CPP
+          "$bin/aarch64-linux-android21-clang++" -O2 -shared -fPIC -Wl,--no-undefined \
+            -flegacy-pass-manager -mllvm -fla -mllvm -bcf -mllvm -sub \
+            -mllvm -split -mllvm -sobf smoke.cpp -o libsmoke.so
+          readelf -h libsmoke.so | grep 'Machine:.*AArch64'
+          readelf -h libsmoke.so | grep 'Type:.*DYN'
+
+      - name: Package the distribution
+        run: |
+          mkdir artifacts
+          tar -czf "artifacts/$PACKAGE.tar.gz" "$PACKAGE"
+          cd artifacts
+          gzip -t "$PACKAGE.tar.gz"
+          sha256sum "$PACKAGE.tar.gz" > "$PACKAGE.tar.gz.sha256"
+          sha256sum -c "$PACKAGE.tar.gz.sha256"
+
+      - name: Upload archive and checksum
+        uses: actions/upload-artifact@v7
+        with:
+          name: ndk-r25b-ollvm-linux-x86_64
+          path: artifacts/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-r25b-ollvm-linux-v1
+      cancel-in-progress: false
+    env:
+      GH_REPO: ${{ github.repository }}
+      TAG: r25b-ollvm-linux-v1
+      ARCHIVE: ndk-r25b-ollvm-linux-x86_64.tar.gz
+    steps:
+      - name: Download the tested build
+        uses: actions/download-artifact@v8
+        with:
+          name: ndk-r25b-ollvm-linux-x86_64
+          path: artifacts
+
+      - name: Verify archive and checksum
+        working-directory: artifacts
+        shell: bash
+        run: |
+          sha256sum "$ARCHIVE" | cmp - "$ARCHIVE.sha256"
+          gzip -t "$ARCHIVE"
+
+      - name: Publish Linux NDK release
+        working-directory: artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$TAG" --json isDraft >/dev/null; then
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" \
+              --title "Android NDK r25b with OLLVM · Linux x86-64" \
+              --notes "Android NDK 25.1.8937393 for Linux x86-64 with Clang 14.0.5 and the [heroims LLVM 14 legacy patch](https://github.com/heroims/obfuscator). The build compiled and linked an Android arm64-v8a shared library. Download both files and run sha256sum -c $ARCHIVE.sha256 to verify the archive."
+          fi
+
+          draft=$(gh release view "$TAG" --json isDraft --jq .isDraft)
+          if [[ "$draft" == true ]]; then
+            gh release upload "$TAG" "$ARCHIVE" "$ARCHIVE.sha256" --clobber
+          fi
+
+          # Resume incomplete drafts while protecting published assets on reruns.
+          assets=$(gh release view "$TAG" --json assets)
+          for file in "$ARCHIVE" "$ARCHIVE.sha256"; do
+            digest=$(sha256sum "$file" | cut -d ' ' -f1)
+            if ! jq -e --arg name "$file" --arg hash "sha256:$digest" \
+              'any(.assets[]; .name == $name and .digest == $hash)' <<< "$assets" >/dev/null; then
+              echo "::error::Release $TAG has a missing or different $file."
+              exit 1
+            fi
+          done
+          if [[ "$draft" == true ]]; then
+            gh release edit "$TAG" --draft=false --latest=false
+          fi
+          gh release view "$TAG" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
