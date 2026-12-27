@@ -1,15 +1,73 @@
 # Android NDK toolchains
 
-These custom Android NDK builds run on **Apple Silicon macOS**. Both compiled and linked a small Android `arm64-v8a` shared library locally. The archives retain the NDK directory name `darwin-x86_64` even though the Clang binaries are ARM64.
+Download a prebuilt toolchain and its SHA-256 checksum from [Releases](https://github.com/NKR00711/android-ndk-toolchains/releases), or build a custom NDK with [GitHub Actions](https://github.com/NKR00711/android-ndk-toolchains/actions/workflows/build-ndk-ollvm.yml).
+
+## Run a build
+
+1. Open **Actions → Build Android NDK with OLLVM → Run workflow**.
+2. Select `main`. For a first build, keep the default NDK, source, host and revision, then clear **Publish a GitHub release** to try an artifact-only build.
+3. Click **Run workflow**. After the build succeeds, open the run summary and download the artifact under **Artifacts**. Extract the downloaded ZIP to get the `.tar.gz` and `.sha256` files.
+
+| Input | Default | What to enter |
+| --- | --- | --- |
+| NDK package ID | `25.1.8937393` | Three numeric components from the SDK package ID. Omit the `ndk;` prefix and any beta suffix. |
+| OLLVM source | `Auto` | Detect the bundled Clang major or explicitly choose `sr-tream` or `Oboro`. |
+| Compiler host | `linux-x86_64` | Select the machine that will run the compiler. |
+| Publish a GitHub release | Enabled | Publish both files after verification. Only runs from `main` can publish. |
+| Release revision | `v1` | Use `v` followed by a positive integer, such as `v2`, for a new release of the same combination. |
+
+## NDK versions and OLLVM sources
+
+The [build script](.github/scripts/build_ndk.py) reads the stock NDK’s Clang major before building. **Auto** uses the following mapping. A manual choice must match the same mapping. The script stops early if the selected host lacks the requested package or the compiler has no matching source.
+
+| Bundled Clang major | Auto selects | Example package IDs |
+| --- | --- | --- |
+| 14 | [sr-tream](https://github.com/sr-tream/obfuscator) | r25b `25.1.8937393` |
+| 15, 16, 17, 18, 22 | sr-tream | Any available package with one of these Clang majors |
+| 21 | [Oboro](https://github.com/luluovo1/Oboro) | r30 Beta 2 `30.0.15729638`, r30 stable `30.0.16248370` |
+| All others, including 19 and 20 | Unsupported | — |
+
+For SDK Manager hosts, run `sdkmanager --list --channel=3` and look for entries beginning with `ndk;`. The workflow pins source commits. Each generated archive records them in `LLVM-REVISION` and `OLLVM-REVISION`.
+
+## Compiler hosts
+
+| Workflow selection | Host and requirements |
+| --- | --- |
+| `linux-x86_64` | Linux on Intel or AMD x86-64 |
+| `linux-arm64` | Experimental. Only r31 Beta 1 (`31.0.16996043`) is configured for download. The Clang version check still applies. |
+| `macos-arm64` | macOS on Apple Silicon |
+| `macos-x86_64` | macOS on Intel |
+| `windows-x86_64` | Windows on Intel or AMD x86-64 |
+| `windows-arm64-hybrid` | Experimental. Native ARM64 Clang with x64 NDK helper tools running under Windows emulation. |
+
+These are configured build options. Full builds across all host and NDK combinations remain unverified. Each build checks the compiler’s host architecture and compiles and links a C++ shared library for Android `arm64-v8a` at API 21. The smoke test checks the ELF header. Device execution and individual pass effects require separate testing.
+
+## Releases and checksums
+
+For example, `25.1.8937393` with `Auto`, `linux-x86_64` and `v1` produces the tag `ndk-25.1.8937393-sr-tream-linux-x86_64-v1`. Download both assets into the same directory and verify the archive before extraction.
+
+```sh
+# Linux
+sha256sum -c ndk-25.1.8937393-sr-tream-linux-x86_64.tar.gz.sha256
+
+# macOS
+shasum -a 256 -c ndk-25.1.8937393-sr-tream-linux-x86_64.tar.gz.sha256
+```
+
+On Windows, compare the output of `Get-FileHash -Algorithm SHA256 <archive>` in PowerShell with the digest in the companion file. Substitute your downloaded archive’s filename for `<archive>`.
+
+The [workflow](.github/workflows/build-ndk-ollvm.yml) retains build artifacts for 30 days, including when publication fails. Publishing uses the repository’s built-in GitHub token. It verifies both uploaded digests before publishing the draft. Reruns can resume a draft. If an existing published tag has different files, increment the revision. If the workflow or build script changed on `main` during a build, start a fresh run.
+
+## Earlier Apple Silicon builds
+
+The following two macOS archives predate the configurable workflow. Both compiled and linked a small Android `arm64-v8a` shared library locally. The archives retain the NDK directory name `darwin-x86_64` even though the Clang binaries are ARM64.
 
 | NDK | Clang | Archive |
 | --- | --- | --- |
 | r30 Beta 2 (30.0.15729638-beta2) | 21.0.0git | `ndk-r30-beta2-ollvm-macos-arm64.tar.gz` |
 | r25b (25.1.8937393) | 14.0.5 | `ndk-r25b-ollvm-macos-arm64.tar.gz` |
 
-See [GitHub Releases](https://github.com/NKR00711/android-ndk-toolchains/releases) for available archives and SHA-256 checksums.
-
-## r30 Beta 2
+### r30 Beta 2
 
 Clang reports [luluovo1/ollvm-ndk30-based-on-llvm21 at eb1f13b](https://github.com/luluovo1/ollvm-ndk30-based-on-llvm21/commit/eb1f13bcb808682370a5b803cf996dd08f1a1d76) as its source. The compiler loads `/opt/homebrew/opt/zstd/lib/libzstd.1.dylib`. Install `zstd` with Homebrew if that library is missing.
 
@@ -28,7 +86,7 @@ The following options appear in Clang’s `-mllvm --help-hidden` output. The loc
 | `-irobf-cse` | String constant encryption |
 | `-irobf-rtti` | Runtime type information removal |
 
-## r25b
+### r25b
 
 The original OLLVM fork and revision are unknown for this older build.
 
