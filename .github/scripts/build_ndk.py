@@ -1,4 +1,5 @@
 """Build the selected Android NDK on a matching GitHub-hosted runner."""
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -6,6 +7,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tarfile
 
 # Each sr-tream commit pins its own upstream LLVM submodule.
 SR = {
@@ -127,6 +129,27 @@ def build(source, revision, major, host):
     return compiler
 
 
+def package_compiler(package, drivers, added_resources):
+    """Overlay the files changed during assembly onto an identical stock NDK."""
+    name = package.name + "-compiler"
+    folder = Path("artifacts/compiler")
+    folder.mkdir(parents=True, exist_ok=True)
+    archive = folder / (name + ".tar.gz")
+    files = set(drivers)
+    if added_resources:
+        files.add(added_resources)
+    for pattern in ("LICENSE*.TXT", "NOTICE*", "LLVM-REVISION", "OLLVM-REVISION", "source.properties"):
+        files.update(package.glob(pattern))
+    with tarfile.open(archive, "w:gz") as bundle:
+        for path in sorted(files):
+            relative = path.relative_to(package)
+            folder = "overlay" if relative.parts[0] == "toolchains" else "metadata"
+            bundle.add(path, arcname=f"{name}/{folder}/{relative.as_posix()}")
+    with archive.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    archive.with_suffix(".gz.sha256").write_bytes(f"{digest}  {archive.name}\n".encode())
+
+
 def main():
     version = os.environ["NDK_VERSION"]
     revision = os.environ["RELEASE_REVISION"]
@@ -159,7 +182,9 @@ def main():
         shutil.copy2(compiler, destination)
     expected = Path(output(target, "-print-resource-dir")).resolve()
     expected.relative_to(package)
+    added_resources = None
     if expected != resources and not expected.exists():
+        added_resources = expected
         expected.parent.mkdir(parents=True, exist_ok=True)
         if WINDOWS:
             shutil.copytree(resources, expected)
@@ -185,6 +210,8 @@ def main():
     header = Path("libsmoke.so").read_bytes()[:20]
     if header[:6] != b"\x7fELF\x02\x01" or struct.unpack_from("<HH", header, 16) != (3, 183):
         raise SystemExit("Expected an Android ARM64 shared library")
+    if os.environ["OUTPUT_MODE"] in ("compiler-only", "both"):
+        package_compiler(package, drivers, added_resources)
     with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
         print(f"package={name}\ntag={tag}\nsource={source}\ncommit={commit}\nmajor={major}", file=stream)
 

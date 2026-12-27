@@ -27,6 +27,12 @@ on:
           - macos-x86_64
           - windows-x86_64
           - windows-arm64-hybrid
+      output_mode:
+        description: Packages to upload
+        type: choice
+        required: true
+        default: full
+        options: [full, compiler-only, both]
       publish:
         description: Publish a GitHub release after the smoke test (main only)
         type: boolean
@@ -90,29 +96,42 @@ jobs:
       - name: Select source, build Clang and test Android ARM64
         id: build
         env:
+          OUTPUT_MODE: ${{ inputs.output_mode }}
           NDK_VERSION: ${{ inputs.ndk_version }}
           HOST: ${{ inputs.host }}
           OLLVM: ${{ inputs.ollvm }}
           RELEASE_REVISION: ${{ inputs.revision }}
         run: python .github/scripts/build_ndk.py
+      - name: Upload compiler overlay and checksum
+        if: inputs.output_mode != 'full'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.build.outputs.tag }}-compiler
+          path: artifacts/compiler/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
       - name: Package tested NDK
+        if: inputs.output_mode != 'compiler-only'
         shell: bash
         env:
           PACKAGE: ${{ steps.build.outputs.package }}
         run: |
-          mkdir artifacts
-          tar -czf "artifacts/$PACKAGE.tar.gz" "$PACKAGE"
-          cd artifacts
+          mkdir -p artifacts/full
+          tar -czf "artifacts/full/$PACKAGE.tar.gz" "$PACKAGE"
+          cd artifacts/full
           gzip -t "$PACKAGE.tar.gz"
           if [[ "$RUNNER_OS" == macOS ]]; then
             shasum -a 256 "$PACKAGE.tar.gz" > "$PACKAGE.tar.gz.sha256"
           else
             sha256sum "$PACKAGE.tar.gz" > "$PACKAGE.tar.gz.sha256"
           fi
-      - uses: actions/upload-artifact@v7
+      - name: Upload full NDK and checksum
+        if: inputs.output_mode != 'compiler-only'
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.build.outputs.tag }}
-          path: artifacts/*
+          path: artifacts/full/*
           compression-level: 0
           if-no-files-found: error
           retention-days: 30
@@ -129,9 +148,16 @@ jobs:
     env:
       GH_REPO: ${{ github.repository }}
       TAG: ${{ needs.build.outputs.tag }}
-      ARCHIVE: ${{ needs.build.outputs.package }}.tar.gz
+      PACKAGE: ${{ needs.build.outputs.package }}
+      OUTPUT_MODE: ${{ inputs.output_mode }}
     steps:
       - uses: actions/download-artifact@v8
+        if: inputs.output_mode != 'full'
+        with:
+          name: ${{ needs.build.outputs.tag }}-compiler
+          path: artifacts
+      - uses: actions/download-artifact@v8
+        if: inputs.output_mode != 'compiler-only'
         with:
           name: ${{ needs.build.outputs.tag }}
           path: artifacts
@@ -139,9 +165,15 @@ jobs:
         working-directory: artifacts
         shell: bash
         run: |
-          sha256sum "$ARCHIVE" | cmp - "$ARCHIVE.sha256"
-          gzip -t "$ARCHIVE"
-          test "$(stat -c %s "$ARCHIVE")" -lt 2147483648
+          archives=()
+          if [[ "$OUTPUT_MODE" != compiler-only ]]; then archives+=("$PACKAGE.tar.gz"); fi
+          if [[ "$OUTPUT_MODE" != full ]]; then archives+=("$PACKAGE-compiler.tar.gz"); fi
+          for archive in "${archives[@]}"; do
+            sha256sum "$archive" | cmp - "$archive.sha256"
+            gzip -t "$archive"
+            test "$(stat -c %s "$archive")" -lt 2147483648
+            printf '%s\n' "$archive" "$archive.sha256" >> "$RUNNER_TEMP/release-files"
+          done
       - name: Publish verified assets
         working-directory: artifacts
         shell: bash
@@ -153,6 +185,8 @@ jobs:
           OLLVM_REVISION: ${{ needs.build.outputs.commit }}
           LLVM: ${{ needs.build.outputs.major }}
         run: |
+          mapfile -t files < "$RUNNER_TEMP/release-files"
+          if [[ ${#files[@]} -eq 0 ]]; then exit 1; fi
           for path in .github/workflows/build-ndk-ollvm.yml .github/scripts/build_ndk.py; do
             recipe="repos/$GH_REPO/contents/$path"
             built=$(gh api "$recipe?ref=$GITHUB_SHA" --jq .sha)
@@ -171,17 +205,24 @@ jobs:
             if [[ "$SOURCE" == Oboro ]]; then upstream=luluovo1/Oboro; fi
             gh release create "$TAG" --draft --target main \
               --title "Android NDK $NDK with $SOURCE · $HOST" \
-              --notes "LLVM $LLVM from [$SOURCE](https://github.com/$upstream/tree/$OLLVM_REVISION). The compiler built an Android arm64-v8a shared library. Verify both downloads together with sha256sum -c $ARCHIVE.sha256."
+              --notes "LLVM $LLVM from [$SOURCE](https://github.com/$upstream/tree/$OLLVM_REVISION). The compiler built an Android arm64-v8a shared library. Package selection is $OUTPUT_MODE. Verify each archive with its matching SHA-256 file. Compiler overlays require the same host and NDK revision."
           fi
           draft=$(gh release view "$TAG" --json isDraft --jq .isDraft)
           if [[ "$draft" == true ]]; then
-            gh release upload "$TAG" "$ARCHIVE" "$ARCHIVE.sha256" --clobber
+            existing=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+            while IFS= read -r asset; do
+              if [[ -n "$asset" ]] && ! grep -Fxq -- "$asset" "$RUNNER_TEMP/release-files"; then
+                echo "::error::Draft contains a different package selection. Use a new revision."
+                exit 1
+              fi
+            done <<< "$existing"
+            gh release upload "$TAG" "${files[@]}" --clobber
           fi
 
           # Resume incomplete drafts while protecting published assets on reruns.
           release_id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
           assets=$(gh api "repos/$GH_REPO/releases/$release_id")
-          for file in "$ARCHIVE" "$ARCHIVE.sha256"; do
+          for file in "${files[@]}"; do
             digest=$(sha256sum "$file" | cut -d ' ' -f1)
             if ! jq -e --arg name "$file" --arg hash "sha256:$digest" \
               'any(.assets[]; .name == $name and .digest == $hash)' <<< "$assets" >/dev/null; then
