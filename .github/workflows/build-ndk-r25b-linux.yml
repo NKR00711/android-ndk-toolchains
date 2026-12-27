@@ -36,7 +36,12 @@ jobs:
           git clone --depth 1 --branch llvmorg-14.0.5 --single-branch \
             --filter=blob:none --sparse https://github.com/llvm/llvm-project.git source
           git -C source sparse-checkout set llvm clang cmake third-party
-          test "$(git -C source rev-parse HEAD)" = 2f0a69c32a4c48473c187179a594ac035b244e74
+          expected=c12386ae247c0d46e1d513942e322e3a0510b126
+          actual=$(git -C source rev-parse HEAD)
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error::Expected LLVM 14.0.5 commit $expected, got $actual"
+            exit 1
+          fi
           git -C source apply --check ../obfuscator.patch
           git -C source apply ../obfuscator.patch
 
